@@ -143,6 +143,9 @@ def test_valid_name_rejects_trailing_newline():
 
 
 def test_system_names_reserved(tmp_path, monkeypatch):
+    # Isolasi PATH & SYSTEM_DIRS: isi PATH mesin developer (mis. ~/.agents/bin) tidak boleh ikut.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setattr(bqbin, "SYSTEM_DIRS", ())
     assert bqbin._is_system_name("git")
     assert bqbin._is_system_name("bq")
     assert not bqbin._is_system_name("gh-clone")

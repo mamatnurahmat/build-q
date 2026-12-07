@@ -42,7 +42,12 @@ def _save(exp_offset=5 * 86400, verified_at=None):
     return tok
 
 
-def test_requires_login_flags():
+def test_requires_login_flags(tmp_path, monkeypatch):
+    # requires_login memuat ~/.build-q/.env ke os.environ. Arahkan ke file kosong agar
+    # BUILD_Q_DISABLE_PB_API dari mesin developer tidak bocor ke test lain.
+    from build_q import config
+    monkeypatch.setattr(config, "ENV_FILE", tmp_path / "no-such.env")
+    monkeypatch.delenv("BUILD_Q_DISABLE_PB_API", raising=False)
     assert not pb_auth.requires_login(["--help"])
     assert not pb_auth.requires_login(["--version"])
     assert not pb_auth.requires_login(["-h"])
