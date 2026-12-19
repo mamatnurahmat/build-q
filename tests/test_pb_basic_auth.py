@@ -233,3 +233,115 @@ def test_superuser_session_shows_superuser_role_after_refresh(monkeypatch):
     assert pb_auth._role(auth, {"email": SU_EMAIL}) == "superuser"
     user = pb_api.save_auth(BASE, TOKEN, USERS[1], method="password")
     assert pb_auth._role(user) == "view"
+
+
+# ── bq auth passwd: ganti password sendiri ───────────────────────────────────
+
+OLD, NEW = "Sementara-123456", "Baru-Rahasia-789"
+
+
+class FakeUserPB:
+    """devops_users palsu: auth-with-password memeriksa password aktif, PATCH mengganti password."""
+
+    def __init__(self, monkeypatch, password=OLD):
+        self.password = password
+        self.calls = []
+        monkeypatch.setattr(pb_api, "_http_json", self)
+
+    def __call__(self, method, url, body=None, headers=None, timeout=10):
+        self.calls.append((method, url, body, headers))
+        path = url[len(BASE + "/api/collections/"):]
+        if path == "devops_users/auth-with-password":
+            if body["password"] != self.password:
+                raise pb_api.PBAPIError("HTTP 400: Failed to authenticate.")
+            return {"token": TOKEN, "record": dict(USERS[1])}
+        if path == "devops_users/records/u2" and method == "PATCH":
+            assert headers == {"Authorization": f"Bearer {TOKEN}"}
+            assert body["oldPassword"] == self.password
+            assert body["password"] == body["passwordConfirm"]
+            self.password = body["password"]
+            return dict(USERS[1])
+        raise AssertionError(f"endpoint tak terduga: {method} {path}")
+
+    def patches(self):
+        return [b for m, _, b, _ in self.calls if m == "PATCH"]
+
+
+def _stdin(monkeypatch, text):
+    monkeypatch.setattr(pb_auth.sys, "stdin", io.StringIO(text))
+
+
+def test_passwd_stdin_changes_password_and_relogs(monkeypatch, capsys):
+    pb = FakeUserPB(monkeypatch)
+    _stdin(monkeypatch, f"{OLD}\n{NEW}\n")
+    assert pb_auth.cli_main(["passwd", "--email", "b@qoin.id", "--stdin"]) == 0
+    assert pb.password == NEW and len(pb.patches()) == 1
+    auth = pb_api.read_auth()
+    assert auth["record"]["email"] == "b@qoin.id" and auth["method"] == "password"
+    out, err = capsys.readouterr()
+    assert "Password diganti" in out
+    assert OLD not in out + err and NEW not in out + err
+    # login terakhir memakai password baru
+    assert pb.calls[-1][2] == {"identity": "b@qoin.id", "password": NEW}
+
+
+def test_passwd_wrong_old_password_no_patch(monkeypatch, capsys):
+    pb = FakeUserPB(monkeypatch)
+    _stdin(monkeypatch, f"salah-lama-999\n{NEW}\n")
+    assert pb_auth.cli_main(["passwd", "--email", "b@qoin.id", "--stdin"]) == 1
+    assert not pb.patches() and pb.password == OLD
+    assert "password lama ditolak" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("new,msg", [("pendek", "minimal 8"), (OLD, "sama dengan password lama")])
+def test_passwd_rejects_weak_or_same_before_request(monkeypatch, capsys, new, msg):
+    pb = FakeUserPB(monkeypatch)
+    _stdin(monkeypatch, f"{OLD}\n{new}\n")
+    assert pb_auth.cli_main(["passwd", "--email", "b@qoin.id", "--stdin"]) == 1
+    assert not pb.calls and msg in capsys.readouterr().err
+
+
+def test_passwd_interactive_confirm_mismatch(monkeypatch, capsys):
+    pb = FakeUserPB(monkeypatch)
+    monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: True)
+    answers = iter([OLD, NEW, NEW + "x"])
+    monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: next(answers))
+    assert pb_auth.cli_main(["passwd", "--email", "b@qoin.id"]) == 1
+    assert not pb.calls and "konfirmasi password baru tidak sama" in capsys.readouterr().err
+
+
+def test_passwd_interactive_defaults_to_last_session_email(monkeypatch, capsys):
+    pb_api.save_auth(BASE, TOKEN, USERS[1], method="password")
+    pb = FakeUserPB(monkeypatch)
+    monkeypatch.setattr(pb_auth.sys, "stdin", io.StringIO("\n"))  # Enter = pakai default
+    monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: True)
+    answers = iter([OLD, NEW, NEW])
+    monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: next(answers))
+    assert pb_auth.cli_main(["passwd"]) == 0
+    assert pb.password == NEW
+    assert "Email [b@qoin.id]" in capsys.readouterr().err
+
+
+def test_passwd_non_tty_without_stdin_flag_refuses(monkeypatch, capsys):
+    pb = FakeUserPB(monkeypatch)
+    monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: False)
+    assert pb_auth.cli_main(["passwd", "--email", "b@qoin.id"]) == 1
+    assert not pb.calls and "--stdin" in capsys.readouterr().err
+
+
+def test_passwd_stdin_needs_email_when_session_is_superuser(monkeypatch, capsys):
+    pb_api.save_auth(BASE, TOKEN, {"id": "su1", "email": SU_EMAIL}, method="password-env",
+                     collection="_superusers")
+    pb = FakeUserPB(monkeypatch)
+    _stdin(monkeypatch, f"{OLD}\n{NEW}\n")
+    assert pb_auth.cli_main(["passwd", "--stdin"]) == 1
+    assert not pb.calls and "--email wajib" in capsys.readouterr().err
+
+
+def test_passwd_warns_when_env_points_to_same_account(monkeypatch, capsys):
+    FakeUserPB(monkeypatch)
+    monkeypatch.setenv("PB_EMAIL", "b@qoin.id")
+    monkeypatch.setenv("PB_PASS", OLD)
+    _stdin(monkeypatch, f"{OLD}\n{NEW}\n")
+    assert pb_auth.cli_main(["passwd", "--email", "b@qoin.id", "--stdin"]) == 0
+    assert "perbarui PB_PASS" in capsys.readouterr().err
