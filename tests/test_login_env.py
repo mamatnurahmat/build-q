@@ -67,7 +67,6 @@ def _forbid_interactive(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("login interaktif dipanggil")
     monkeypatch.setattr(pb_auth, "interactive_login", boom)
-    monkeypatch.setattr(pb_auth, "login_sso", boom)
 
 
 def _interactive_ok(monkeypatch, calls):

@@ -153,7 +153,7 @@ def test_three_rejections_stop_with_http_400(harness):
     for _ in range(2):
         assert "ditolak" in h.login("salah")[1]
     body = h.login("salah")[1]
-    assert "Login dihentikan" in body and "bq auth reset-password" in body
+    assert "Login dihentikan" in body and "bq auth user-passwd" in body
     h.join()
     assert isinstance(h.exc, PBAPIError) and str(h.exc).startswith("HTTP 400")
 
@@ -161,7 +161,8 @@ def test_three_rejections_stop_with_http_400(harness):
 def test_reset_link_requested_and_login_still_open(harness):
     h = harness()
     code, body, _ = h.post({"action": "reset", "email": "baru@qoin.id"})
-    assert code == 200 and "link set password" in body and "baru@qoin.id" in body
+    assert code == 200 and "link reset password" in body and "baru@qoin.id" in body
+    assert "bq auth user-passwd --email baru@qoin.id" in body
     assert h.resets == [(BASE, "baru@qoin.id")] and h.thread.is_alive()
     assert "Isi email dulu" in h.post({"action": "reset", "email": ""})[1]
     assert len(h.resets) == 1

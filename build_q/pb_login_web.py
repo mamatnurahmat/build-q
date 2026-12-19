@@ -146,7 +146,7 @@ class _Session:
 <label for="password">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required{focus_pw}>
 <button type="submit" name="action" value="login">Masuk</button>
-<button class="link" type="submit" name="action" value="reset" formnovalidate>Akun dari SSO atau lupa password? Kirim link set password</button>
+<button class="link" type="submit" name="action" value="reset" formnovalidate>Lupa password? Kirim link reset ke email (butuh SMTP PocketBase)</button>
 </form>
 <footer>Halaman ini dilayani bq di komputer Anda (127.0.0.1) dan berakhir dalam {minutes} menit.
 Password langsung diteruskan ke PocketBase lewat HTTPS dan tidak disimpan.</footer>""")
@@ -195,12 +195,12 @@ Password langsung diteruskan ke PocketBase lewat HTTPS dan tidak disimpan.</foot
                 self.error = PBAPIError(f"HTTP 400: email/password ditolak {self.attempts}x")
                 self.finished = True
                 return self.stopped_page(
-                    f"Email/password ditolak {self.attempts}x. Bila akun dibuat lewat SSO, "
-                    "akun itu belum punya password: kirim link set password lewat "
-                    "<code>bq auth reset-password</code>, atau minta admin PocketBase.")
+                    f"Email/password ditolak {self.attempts}x. Akun lama dari SSO belum punya "
+                    "password yang Anda ketahui: minta admin PocketBase menjalankan "
+                    f"<code>bq auth user-passwd --email {_e(email)}</code>.")
             return self.form_page(email=email, error=(
-                f"Email/password ditolak ({self.failures}/{self.attempts}). Akun dari SSO belum "
-                "punya password: pakai tombol kirim link set password di bawah."))
+                f"Email/password ditolak ({self.failures}/{self.attempts}). Akun lama dari SSO "
+                "belum punya password: minta admin men-set lewat <code>bq auth user-passwd</code>."))
         self.auth = auth
         try:
             self.creds = self.after_login(auth)
@@ -211,14 +211,15 @@ Password langsung diteruskan ke PocketBase lewat HTTPS dan tidak disimpan.</foot
 
     def handle_reset(self, email: str) -> str:
         if not email:
-            return self.form_page(error="Isi email dulu, lalu klik kirim link set password.")
+            return self.form_page(error="Isi email dulu, lalu klik kirim link reset.")
         try:
             self.reset(self.base, email)
         except PBAPIError as e:
             return self.form_page(email=email, error=f"Permintaan reset gagal: {_e(e)}")
         return self.form_page(email=email, info=(
-            f"Bila <b>{_e(email)}</b> terdaftar dan SMTP PocketBase aktif, link set password "
-            "dikirim ke email itu. Setelah password diset, login di sini."))
+            f"Bila <b>{_e(email)}</b> terdaftar dan SMTP PocketBase aktif, link reset password "
+            "dikirim ke email itu. Per 2026-12 SMTP nonaktif: bila tidak ada email, minta admin "
+            f"menjalankan <code>bq auth user-passwd --email {_e(email)}</code>."))
 
 
 def _handler(sess: _Session):

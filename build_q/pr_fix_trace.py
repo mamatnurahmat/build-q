@@ -94,7 +94,7 @@ def _superuser_token(base: str) -> Optional[str]:
 
 
 def write_token(base: str) -> str:
-    """Token untuk jejak pr-fix: superuser bila tersedia, lainnya token SSO user."""
+    """Token untuk jejak pr-fix: superuser bila tersedia, lainnya token user `bq auth login`."""
     return _superuser_token(base) or pb_api.get_token(base)
 
 

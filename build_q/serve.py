@@ -423,7 +423,7 @@ def make_handler(config: dict) -> type:
                 "allow_exec": config.get("allow_exec", True),
                 "host": config.get("host", "127.0.0.1"),
                 "auth_required": bool(config.get("token")),
-                # Login PocketBase user (SSO) dilakukan langsung dari browser;
+                # Login PocketBase user (email/password) dilakukan langsung dari browser;
                 # credential /api/e2e diambil per-request dari PB user tsb.
                 "pb_url": config.get("pb_url", ""),
             })
@@ -832,7 +832,7 @@ def run_serve(
     print(f"   host       : {host}")
     print(f"   exec mode  : {'enabled' if allow_exec else 'disabled (--serve-no-exec)'}")
     print(f"   auth       : {'Bearer token required' if token else 'none (localhost trust)'}")
-    print(f"   e2e creds  : per-user dari PocketBase {config['pb_url']} (login SSO di browser)")
+    print(f"   e2e creds  : per-user dari PocketBase {config['pb_url']} (login email/password di browser)")
     print(f"   rate limit : {_RATE_MAX} req/menit per IP (API)")
     print(f"   audit log  : {AUDIT_LOG}")
     if host == "0.0.0.0":

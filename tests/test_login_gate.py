@@ -190,7 +190,7 @@ def test_require_login_tty_rejected_password_exits_with_hint(isolated, monkeypat
     monkeypatch.setattr(pb_auth, "login_web", reject)
     with pytest.raises(SystemExit) as e:
         pb_auth.require_login()
-    assert e.value.code == 1 and "bq auth reset-password" in capsys.readouterr().err
+    assert e.value.code == 1 and "bq auth user-passwd" in capsys.readouterr().err
 
 
 def test_require_login_tty_web_timeout_exits_1(isolated, monkeypatch, capsys):
