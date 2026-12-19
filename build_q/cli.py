@@ -176,7 +176,7 @@ Examples:
   # Login PocketBase devops (email/password; SSO sudah dihapus) → token di
   # ~/.build-q/auth.json + key/value credential ke cache. Urutan: env PB_EMAIL/PB_PASS
   # → halaman login web lokal; prompt terminal: login --cli
-  bq auth login            # status | refresh | logout | list | get
+  bq auth login            # status | refresh | logout | list | get | passwd
   bq auth users            # [admin] akun devops_users; user-add / user-passwd
 
   # Auto-detect repo & branch from git

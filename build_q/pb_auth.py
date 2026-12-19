@@ -33,6 +33,7 @@ tanpa TTY perintah berhenti dengan pesan. Token (umur 5 hari) di-refresh otomati
     bq auth status | refresh | logout
     bq auth list                                 # key credential yang boleh diakses (tanpa isi)
     bq auth get <KEY> [--scope S] [--env E] [--raw] > <lokasi>
+    bq auth passwd [--email <e>] [--stdin]       # ganti password sendiri (mis. password sementara)
     bq auth reset-password [--email <e>]         # hanya berguna bila SMTP PocketBase aktif
 
   Admin (butuh sesi superuser: login env superuser, atau env PB_EMAIL/PB_PASS superuser):
@@ -548,8 +549,8 @@ def _print_new_password(email: str, password: str, generated: bool) -> None:
     if not generated:
         print(f"   Password untuk {email} di-set dari stdin.", file=sys.stderr)
         return
-    print(f"🔑 Password awal {email} (tampil sekali; serahkan lewat jalur aman, user bisa langsung "
-          f"`bq auth login`):", file=sys.stderr)
+    print(f"🔑 Password sementara {email} (tampil sekali; serahkan lewat jalur aman). User login "
+          f"`bq auth login`, lalu ganti sendiri: `bq auth passwd`:", file=sys.stderr)
     print(password)
 
 
@@ -559,6 +560,62 @@ def _role(auth: dict, server_rec: Optional[dict] = None) -> str:
     if not role and auth.get("collection") == SUPERUSER_COLLECTION:
         return "superuser"
     return role or "?"
+
+
+# ── Ganti password sendiri (akun devops_users) ─────────────────────────────────
+
+def change_password(base: str, email: str, old: str, new: str) -> dict:
+    """Ganti password akun devops_users sendiri → sesi baru tersimpan.
+
+    PocketBase membatalkan semua token lama akun itu saat password berubah, jadi bq langsung
+    login ulang dengan password baru. Password lama diverifikasi lewat auth-with-password.
+    """
+    pb_api.require_secure_url(base)
+    if len(new) < MIN_PASSWORD:
+        raise PBAPIError(f"password baru minimal {MIN_PASSWORD} karakter")
+    if new == old:
+        raise PBAPIError("password baru sama dengan password lama")
+    try:
+        resp = pb_api._http_json("POST", f"{base}/api/collections/{AUTH_COLLECTION}/auth-with-password",
+                                 body={"identity": email, "password": old})
+    except PBAPIError as e:
+        if str(e).startswith("HTTP 400"):
+            raise PBAPIError(f"HTTP 400: email/password lama ditolak untuk {email}") from e
+        raise
+    rid = (resp.get("record") or {}).get("id")
+    if not resp.get("token") or not rid:
+        raise PBAPIError("auth response missing 'token'")
+    pb_api._http_json("PATCH", f"{base}/api/collections/{AUTH_COLLECTION}/records/{rid}",
+                      body={"oldPassword": old, "password": new, "passwordConfirm": new},
+                      headers={"Authorization": f"Bearer {resp['token']}"})
+    return login_password(base, email, new)
+
+
+def _passwd_email(given: Optional[str], use_stdin: bool) -> str:
+    """Email untuk `passwd`: --email → email sesi terakhir devops_users → prompt (bukan mode --stdin)."""
+    if given:
+        return _check_email(given)
+    store = pb_api.read_store()
+    last = "" if store.get("collection") == SUPERUSER_COLLECTION else _last_email()
+    if use_stdin:
+        if not last:
+            raise PBAPIError("--email wajib dengan --stdin (belum ada sesi devops_users)")
+        return last
+    return _check_email(_prompt(f"Email{f' [{last}]' if last else ''}: ") or last)
+
+
+def _read_passwords(use_stdin: bool) -> tuple:
+    """(lama, baru). --stdin: 2 baris (lama, baru); selain itu getpass + konfirmasi."""
+    if use_stdin:
+        old, new = (sys.stdin.readline().rstrip("\r\n") for _ in range(2))
+        if not old or not new:
+            raise PBAPIError("--stdin butuh 2 baris: password lama lalu password baru")
+        return old, new
+    old = getpass.getpass("Password lama / sementara: ", stream=sys.stderr)
+    new = getpass.getpass(f"Password baru (min {MIN_PASSWORD} karakter): ", stream=sys.stderr)
+    if new != getpass.getpass("Ulangi password baru: ", stream=sys.stderr):
+        raise PBAPIError("konfirmasi password baru tidak sama")
+    return old, new
 
 
 def _describe(auth: dict) -> str:
@@ -607,6 +664,11 @@ def cli_main(argv: Optional[list] = None) -> int:
     p_get.add_argument("--scope", default="", help="Pilih scope bila key ada di beberapa scope")
     p_get.add_argument("--env", default="", help="Pilih env bila key ada di beberapa env")
     p_get.add_argument("--raw", action="store_true", help="Jangan decode base64 (key _B64 / tag base64)")
+    p_passwd = sub.add_parser("passwd", help="Ganti password sendiri (mis. password sementara dari admin)")
+    p_passwd.add_argument("--email", help="Email akun devops_users (default: email sesi terakhir / prompt)")
+    p_passwd.add_argument("--stdin", action="store_true",
+                          help="Baca 2 baris dari stdin: password lama, lalu password baru (tanpa prompt)")
+    p_passwd.add_argument("--url", help="PocketBase URL (default PB_API_URL)")
     p_users = sub.add_parser("users", help="[admin] Daftar akun devops_users (tanda akun lama SSO)")
     p_uadd = sub.add_parser("user-add", help="[admin] Buat akun devops_users email/password")
     p_uadd.add_argument("--email", required=True)
@@ -632,6 +694,24 @@ def cli_main(argv: Optional[list] = None) -> int:
             print(f"📧 Permintaan reset dikirim untuk {email}. Email hanya terkirim bila akun terdaftar")
             print("   dan SMTP PocketBase aktif (per 2026-12 SMTP nonaktif). Tidak ada email? Minta admin:")
             print(f"   `bq auth user-passwd --email {email}`.")
+            return 0
+
+        if args.cmd == "passwd":
+            base = (args.url or pb_api._base_url()).rstrip("/")
+            if not args.stdin and not sys.stdin.isatty():
+                print("❌ Ganti password butuh terminal interaktif, atau --stdin "
+                      "(2 baris: password lama, password baru).", file=sys.stderr)
+                return 1
+            email = _passwd_email(args.email, args.stdin)
+            old, new = _read_passwords(args.stdin)
+            auth = change_password(base, email, old, new)
+            creds = pull_credentials(auth)
+            print(f"✅ Password diganti. Token lama akun ini batal; sesi baru: {_describe(auth)}")
+            _print_credentials(creds)
+            env = env_credentials()
+            if env and env[0].lower() == email.lower():
+                print("⚠️  Env PB_EMAIL menunjuk akun ini: perbarui PB_PASS (mis. di ~/.zshrc) "
+                      "dengan password baru.", file=sys.stderr)
             return 0
 
         if args.cmd in ("users", "user-add", "user-passwd"):

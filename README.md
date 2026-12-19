@@ -1063,6 +1063,11 @@ PocketBase — tidak perlu lagi `PB_API_USER`/`PB_API_PASS` superuser di laptop.
   `bq auth user-add --email <email> [--name N] [--role view]`. `bq auth users` menandai akun lama
   SSO (`sso-lama(oidc)`). Perintah admin memakai sesi `_superusers` atau env `PB_EMAIL`/`PB_PASS`
   superuser, tanpa menimpa sesi tersimpan.
+- **Ganti password sendiri** (sejak v0.2.11): `bq auth passwd` meminta password lama/sementara,
+  password baru (min 8 karakter) dan konfirmasinya. PocketBase membatalkan semua token lama akun
+  itu, jadi bq langsung login ulang dengan password baru dan mengambil credential. Tanpa terminal:
+  `--stdin` (2 baris: lama, baru). Bila env `PB_EMAIL` menunjuk akun yang sama, bq mengingatkan
+  untuk memperbarui `PB_PASS`.
 
 > ⚠️ **Kondisi 2026-12 (dicek 2026-12-19):** login PocketBase hanya **email/password**. SSO
 > provider `oidc` "GitHub (Dex)" menunjuk ke Dex ArgoCD hw-general yang sudah **dinonaktifkan**
@@ -1076,6 +1081,7 @@ bq auth login --env           # paksa env PB_EMAIL+PB_PASS (gagal = exit 1, tanp
 bq auth login --no-env        # abaikan env, login interaktif
 bq auth login --email you@qoin.id --no-browser   # cetak URL saja, buka manual
 bq auth login --cli           # prompt email & password di terminal
+bq auth passwd                # ganti password sendiri (mis. password sementara dari admin)
 bq auth reset-password        # link reset ke email (hanya bila SMTP PocketBase aktif)
 bq auth status                # validasi token ke server
 bq auth refresh               # perpanjang token
