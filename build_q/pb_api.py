@@ -10,11 +10,13 @@ Toggle via `PB_API=true` in ~/.build-q/.env. Resilient: if the API is
 unreachable, a warning is printed and control falls back to whatever is
 already in the local .env (never aborts).
 
-Auth (urutan, lihat `get_token`):
-  1. Token user dari `bq auth login` (SSO GitHub via Dex → collection
-     `devops_users`) yang disimpan di ~/.build-q/auth.json — di-refresh
-     otomatis (auth-refresh) bila mendekati kedaluwarsa.
+Auth (urutan, lihat `get_token`) — semua email/password, SSO sudah tidak dipakai:
+  1. Token dari `bq auth login` (collection `devops_users`, atau `_superusers`
+     bila login dari env superuser) yang disimpan di ~/.build-q/auth.json —
+     di-refresh otomatis (auth-refresh) bila mendekati kedaluwarsa.
   2. Legacy: PB_API_USER/PB_API_PASS (`_superusers`) dari .env.
+  3. Env PB_EMAIL/PB_PASS (mis. export di ~/.zshrc): login ulang otomatis dan
+     sesi disimpan seperti `bq auth login --env`.
 
 Kontrak API (PocketBase v0.22+):
     POST /api/collections/_superusers/auth-with-password
@@ -235,7 +237,7 @@ def refresh_auth(auth: dict) -> dict:
     if not resp.get("token"):
         raise PBAPIError("auth-refresh response missing 'token'")
     return save_auth(base, resp["token"], resp.get("record") or auth.get("record") or {},
-                     method=auth.get("method", "oidc"), collection=col)
+                     method=auth.get("method", "password"), collection=col)
 
 
 def user_token(base_url: Optional[str] = None) -> Optional[str]:
@@ -262,7 +264,7 @@ def user_token(base_url: Optional[str] = None) -> Optional[str]:
 
 
 def get_token(base_url: Optional[str] = None) -> str:
-    """Token untuk PB API: user SSO (auth.json) → fallback superuser .env."""
+    """Token untuk PB API: sesi auth.json → superuser .env (legacy) → login env PB_EMAIL/PB_PASS."""
     base = (base_url or _base_url()).rstrip("/")
     token = user_token(base)
     if token:
@@ -271,6 +273,11 @@ def get_token(base_url: Optional[str] = None) -> str:
     password = os.getenv("PB_API_PASS") or ""
     if user and password:
         return authenticate(base, user, password)
+    from . import pb_auth  # impor lokal: pb_auth mengimpor modul ini
+
+    if pb_auth.env_credentials():
+        auth, _ = pb_auth.login_env(base)  # PBAPIError diteruskan apa adanya
+        return auth["token"]
     if read_auth():
         raise PBAPIError("token PocketBase kedaluwarsa/tidak valid — jalankan `bq auth login`")
     raise PBAPIError("belum login PocketBase — jalankan `bq auth login`")

@@ -136,6 +136,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     font-size: 11px; white-space: pre-wrap; max-height: 220px; overflow-y: auto; color: var(--muted);
   }
   .e2e-verdict { margin-top: 10px; font-weight: 600; }
+  dialog#pb-dialog { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; min-width: 320px; }
+  dialog#pb-dialog::backdrop { background: rgba(0,0,0,.55); }
+  #pb-form h3 { margin: 0 0 4px; font-size: 16px; }
+  #pb-form label { display: block; margin: 10px 0 0; font-size: 13px; }
+  #pb-form input { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; }
+  #pb-form menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 14px 0 0; }
+  #pb-form button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  #pb-form button[value="ok"] { border-color: var(--accent); }
+  #pb-err { color: #f85149; min-height: 1em; font-size: 12px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -144,7 +153,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <span class="meta" id="meta">connecting…</span>
   <span class="spacer"></span>
   <span class="meta" id="pb-user"></span>
-  <button id="btn-pb" title="Login PocketBase (SSO GitHub) — credential E2E diambil dari akun Anda">🔐 Login</button>
+  <button id="btn-pb" title="Login PocketBase (email/password) — credential E2E diambil dari akun Anda">🔐 Login</button>
   <button id="btn-e2e" title="Analisa CI/CD end-to-end: trigger → pipeline → GitOps → ArgoCD">🔭 E2E</button>
   <button id="btn-mc" title="Uji manifest semua Deployment satu namespace + export laporan">🧩 Namespace</button>
   <button id="btn-export" title="Export chat ke Markdown">📄 Export</button>
@@ -152,6 +161,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <label class="meta" for="provider-select">provider</label>
   <select id="provider-select"></select>
 </header>
+
+<dialog id="pb-dialog">
+  <form id="pb-form" method="dialog">
+    <h3>Login PocketBase</h3>
+    <div class="meta">Email/password akun devops_users. Token disimpan di browser ini saja.</div>
+    <label for="pb-email">Email</label>
+    <input id="pb-email" type="email" autocomplete="username" required>
+    <label for="pb-pass">Password</label>
+    <input id="pb-pass" type="password" autocomplete="current-password" required>
+    <div id="pb-err"></div>
+    <menu><button value="cancel" formnovalidate>Batal</button><button value="ok">Masuk</button></menu>
+  </form>
+</dialog>
 
 <main id="chat"></main>
 
@@ -224,8 +246,8 @@ function appendMsg(role, builder) {
 
 function fmtPct(x) { return (x * 100).toFixed(1) + '%'; }
 
-// ─── Login PocketBase user (SSO GitHub via Dex) — credential E2E per-user ──
-// Alur sama dengan `bq auth login` (realtime @oauth2 + PKCE dari server).
+// ─── Login PocketBase user (email/password) — credential E2E per-user ──────
+// SSO (Dex) sudah dihapus: login langsung ke auth-with-password dari browser.
 // Token disimpan di browser ini saja; server tidak menyimpan apa pun.
 const PB_AUTH_KEY = 'bq_pb_auth';
 const PB_COLLECTION = 'devops_users';
@@ -253,67 +275,62 @@ function renderPbUser() {
   $('#btn-pb').textContent = a ? 'Logout' : '🔐 Login';
 }
 
-function pbLoginSSO() {
+function pbLogin() {
   if (!pbUrl) return Promise.reject(new Error('PocketBase URL tidak diketahui (cek /api/health)'));
-  // Popup dibuka sinkron di handler klik agar tidak diblokir browser.
-  const popup = window.open('', 'bq-pb-oauth2', 'width=520,height=680');
+  const dlg = $('#pb-dialog'), form = $('#pb-form'), errEl = $('#pb-err');
+  errEl.textContent = '';
+  $('#pb-email').value = localStorage.getItem('bq_pb_email') || '';
+  $('#pb-pass').value = '';
   return new Promise((resolve, reject) => {
-    let es, timer;
-    const finish = (err, val) => {
-      clearTimeout(timer);
-      if (es) es.close();
-      if (popup && !popup.closed) popup.close();
-      err ? reject(err) : resolve(val);
+    const cleanup = () => {
+      form.removeEventListener('submit', onSubmit);
+      dlg.removeEventListener('close', onClose);
     };
-    timer = setTimeout(() => finish(new Error('timeout login SSO (5 menit)')), 300000);
-    fetch(pbUrl + '/api/collections/' + PB_COLLECTION + '/auth-methods')
-      .then(r => r.json())
-      .then(methods => {
-        const providers = ((methods.oauth2 || {}).providers) || [];
-        const prov = providers.find(p => p.name === 'oidc') || providers[0];
-        if (!prov) throw new Error('provider OAuth2 tidak tersedia');
-        const redirect = pbUrl + '/api/oauth2-redirect';
-        es = new EventSource(pbUrl + '/api/realtime');
-        es.addEventListener('PB_CONNECT', async (ev) => {
-          try {
-            const clientId = JSON.parse(ev.data).clientId;
-            await fetch(pbUrl + '/api/realtime', { method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({ clientId, subscriptions: ['@oauth2'] })});
-            const url = new URL(prov.authURL + encodeURIComponent(redirect));
-            url.searchParams.set('state', clientId);
-            if (popup && !popup.closed) popup.location = url.toString();
-            else window.open(url.toString(), 'bq-pb-oauth2');
-            es.addEventListener('@oauth2', async (ev2) => {
-              try {
-                const msg = JSON.parse(ev2.data || '{}');
-                if (msg.error) throw new Error('OAuth2 ditolak: ' + msg.error);
-                if (msg.state !== clientId) throw new Error('state OAuth2 tidak cocok');
-                const r = await fetch(pbUrl + '/api/collections/' + PB_COLLECTION + '/auth-with-oauth2', {
-                  method: 'POST', headers: {'Content-Type': 'application/json'},
-                  body: JSON.stringify({ provider: prov.name, code: msg.code,
-                    codeVerifier: prov.codeVerifier, redirectURL: redirect,
-                    createData: { role: 'view' } })});
-                const d = await r.json();
-                if (!r.ok || !d.token) throw new Error(d.message || ('HTTP ' + r.status));
-                const rec = d.record || {};
-                const auth = { token: d.token, id: rec.id, email: rec.email || '' };
-                localStorage.setItem(PB_AUTH_KEY, JSON.stringify(auth));
-                renderPbUser();
-                finish(null, auth);
-              } catch (e) { finish(e); }
-            });
-          } catch (e) { finish(e); }
-        });
-        es.onerror = () => { if (es.readyState === EventSource.CLOSED) finish(new Error('koneksi realtime PocketBase terputus')); };
-      })
-      .catch(e => finish(e));
+    const onClose = () => {
+      cleanup();
+      const e = new Error('login dibatalkan');
+      e.cancelled = true;
+      reject(e);
+    };
+    const onSubmit = async (ev) => {
+      if (ev.submitter && ev.submitter.value === 'cancel') return;  // dialog ditutup → onClose
+      ev.preventDefault();
+      const email = $('#pb-email').value.trim(), password = $('#pb-pass').value;
+      try {
+        const r = await fetch(pbUrl + '/api/collections/' + PB_COLLECTION + '/auth-with-password', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ identity: email, password })});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.token) {
+          errEl.textContent = r.status === 400
+            ? 'Email/password ditolak. Akun lama dari SSO? Minta admin: bq auth user-passwd --email ' + email
+            : (d.message || ('HTTP ' + r.status));
+          return;
+        }
+        const rec = d.record || {};
+        const auth = { token: d.token, id: rec.id, email: rec.email || email };
+        localStorage.setItem(PB_AUTH_KEY, JSON.stringify(auth));
+        localStorage.setItem('bq_pb_email', auth.email);
+        $('#pb-pass').value = '';
+        cleanup();
+        dlg.close();
+        renderPbUser();
+        resolve(auth);
+      } catch (e) {
+        errEl.textContent = 'Gagal menghubungi PocketBase: ' + e.message;
+      }
+    };
+    form.addEventListener('submit', onSubmit);
+    dlg.addEventListener('close', onClose);
+    dlg.showModal();
   });
 }
 
+function loginFailed(e) { if (!e.cancelled) alert('login gagal: ' + e.message); }
+
 $('#btn-pb').addEventListener('click', () => {
   if (pbAuth()) return pbLogout();
-  pbLoginSSO().catch(e => alert('login gagal: ' + e.message));
+  pbLogin().catch(loginFailed);
 });
 
 async function loadHealth() {
@@ -632,10 +649,10 @@ async function runE2E(parent, req) {
     if (e.pbLogin) {
       const login = el('button', '', '🔐 Login PocketBase & ulangi');
       login.style.marginTop = '8px';
-      login.addEventListener('click', () => pbLoginSSO().then(() => {
+      login.addEventListener('click', () => pbLogin().then(() => {
         parent.innerHTML = '';
         runE2E(parent, req);
-      }).catch(err => alert('login gagal: ' + err.message)));
+      }).catch(loginFailed));
       body.appendChild(login);
     }
   }
@@ -810,10 +827,10 @@ async function runManifestCheck(parent, req) {
     if (e.pbLogin) {
       const login = el('button', '', '🔐 Login PocketBase & ulangi');
       login.style.marginTop = '8px';
-      login.addEventListener('click', () => pbLoginSSO().then(() => {
+      login.addEventListener('click', () => pbLogin().then(() => {
         parent.innerHTML = '';
         runManifestCheck(parent, req);
-      }).catch(err => alert('login gagal: ' + err.message)));
+      }).catch(loginFailed));
       body.appendChild(login);
     }
   }

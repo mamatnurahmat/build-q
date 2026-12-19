@@ -1,56 +1,44 @@
-"""`bq auth` — login ke PocketBase devops, simpan token ke ~/.build-q/auth.json.
+"""`bq auth` — login PocketBase devops (email/password), simpan token ke ~/.build-q/auth.json.
 
-Default: **halaman login web**. bq menjalankan server kecil di 127.0.0.1 (port acak), membuka
-browser ke form email/password akun collection `devops_users`, dan meneruskan form itu ke
-PocketBase (`auth-with-password`). Setelah berhasil, token disimpan dan key/value credential
-yang diperlukan bq (collection `secrets`: GITHUB_TOKEN, DOCKERHUB_USER, DOCKERHUB_TOKEN, …)
-langsung diambil ke cache ~/.build-q/.pb-cache.json. Detail halaman: `pb_login_web.py`.
+Kondisi PocketBase per 2026-12 (dicek 2026-12-19):
+- Login hanya **email/password** (basic auth `auth-with-password`). SSO OAuth2 "GitHub (Dex)"
+  sudah mati (Dex ArgoCD hw-general dinonaktifkan, INC-2026-11-12-01 / argocd#96) dan jalur
+  SSO dihapus dari bq (v0.2.10). `--sso` / `--provider` kini menolak dengan pesan.
+- Akun `devops_users` lama yang dibuat lewat SSO belum punya password yang diketahui user.
+  SMTP PocketBase nonaktif, jadi `reset-password` tidak mengirim email: admin (superuser)
+  men-set password lewat `bq auth user-passwd --email <e>`. Pendaftaran mandiri juga tertutup
+  (createRule hanya OAuth2), user baru dibuat admin: `bq auth user-add --email <e>`.
 
-Gate login: bila sesi kedaluwarsa saat menjalankan perintah `bq` di terminal interaktif,
-halaman login yang sama dibuka lalu perintahnya dilanjutkan. Tanpa TTY (MCP stdio, pipe, CI)
-gate tidak pernah menunggu login: perintah berhenti dengan pesan.
+Urutan login `bq auth login`:
+  1. Env `PB_EMAIL` + `PB_PASS` (alias `PB_PASSWORD`), mis. `export` di ~/.zshrc (method
+     `password-env`): collection `devops_users` dulu, lalu `_superusers` bila ditolak (pasangan
+     di ~/.zshrc umumnya superuser PB untuk pb-seed dkk.; sesi superuser melihat semua secret).
+     Batasi: `BQ_LOGIN_COLLECTION=devops_users`. Abaikan: `--no-env` / `BQ_LOGIN_ENV=0`.
+  2. Halaman login web lokal (default): server kecil di 127.0.0.1 (port acak) membuka form
+     email/password yang diteruskan ke PocketBase. Detail: `pb_login_web.py`.
+  3. `--cli` (otomatis di sesi SSH): prompt email & password di terminal (3x percobaan).
+     Paksa lewat env `BQ_LOGIN_MODE=web|cli`.
+Setelah login, key/value credential (collection `secrets`: GITHUB_TOKEN, DOCKERHUB_USER,
+DOCKERHUB_TOKEN, …) diambil ke cache ~/.build-q/.pb-cache.json.
 
-Mode terminal (`--cli`, atau otomatis di sesi SSH tempat browser lokal tidak menjangkau
-127.0.0.1 mesin ini): prompt email & password (password tidak tampil, 3x percobaan).
-Paksa mode lewat env `BQ_LOGIN_MODE=web|cli`.
-
-Login dari env (tanpa prompt/browser): bila `PB_EMAIL` dan `PB_PASS` (alias `PB_PASSWORD`)
-terisi, mis. `export` di ~/.zshrc, `bq auth login` memakainya langsung (method
-`password-env`): collection `devops_users` dulu, lalu `_superusers` bila ditolak (pasangan
-di ~/.zshrc umumnya superuser PB untuk pb-seed dkk.; sesi superuser = jalur legacy
-PB_API_USER, melihat semua secret aktif). Batasi: `BQ_LOGIN_COLLECTION=devops_users`.
-Gate login juga memakainya saat sesi habis, termasuk tanpa TTY (agent, MCP, pipe), lalu
-perintah dilanjutkan; `bq auth refresh` login ulang dari env bila token lama
-ditolak. Abaikan env: `bq auth login --no-env`, atau `BQ_LOGIN_ENV=0` untuk semua perintah.
-Paksa env tanpa fallback interaktif: `bq auth login --env`.
-
-Kondisi per 2026-12: SSO provider `oidc` "GitHub (Dex)" menunjuk ke Dex ArgoCD
-hw-general, yang sudah dinonaktifkan (INC-2026-11-12-01, dibersihkan 2026-12-07 di
-argocd#96). Karena itu SSO kini opsional (`--sso`). Alurnya sama dengan PocketBase JS
-SDK `authWithOAuth2()` (all-in-one):
-
-  0. Cek halaman authorize tiap provider dulu. Provider yang mati dilewati; bila semua
-     mati, beralih ke login web alih-alih membuka halaman mati 5 menit.
-  1. GET  /api/realtime                → event PB_CONNECT {clientId}
-  2. POST /api/realtime                  subscribe topik `@oauth2`
-  3. Browser → authURL + redirect_uri={PB}/api/oauth2-redirect, state=clientId
-  4. PB mengirim {state, code} lewat realtime `@oauth2`
-  5. POST /api/collections/devops_users/auth-with-oauth2 (code + PKCE verifier)
-
-Token (umur 5 hari) dipakai `pb_api.get_token()` untuk semua request PB dan
-di-refresh otomatis.
+Gate login: bila sesi habis saat menjalankan perintah `bq`, env PB_EMAIL/PB_PASS dipakai lebih
+dulu (juga tanpa TTY: agent, MCP, pipe). Tanpa env, terminal interaktif membuka halaman login;
+tanpa TTY perintah berhenti dengan pesan. Token (umur 5 hari) di-refresh otomatis;
+`bq auth refresh` login ulang dari env bila token lama ditolak.
 
     bq auth login                                # env PB_EMAIL + PB_PASS bila terisi
     bq auth login --env | --no-env               # paksa env / abaikan env
     bq auth login [--email <e>] [--no-browser]   # halaman login web (default tanpa env)
     bq auth login --cli [--email <e>]            # prompt email & password di terminal
-    bq auth login --sso [--provider <nama>] [--no-browser]
-    bq auth reset-password [--email <e>]   # kirim link set/reset password ke email
-    bq auth status
-    bq auth refresh
-    bq auth logout
-    bq auth list                         # key credential yang boleh diakses (tanpa isi)
+    bq auth status | refresh | logout
+    bq auth list                                 # key credential yang boleh diakses (tanpa isi)
     bq auth get <KEY> [--scope S] [--env E] [--raw] > <lokasi>
+    bq auth reset-password [--email <e>]         # hanya berguna bila SMTP PocketBase aktif
+
+  Admin (butuh sesi superuser: login env superuser, atau env PB_EMAIL/PB_PASS superuser):
+    bq auth users                                # daftar devops_users (+ tanda akun lama SSO)
+    bq auth user-add --email <e> [--name N] [--role view] [--password-stdin]
+    bq auth user-passwd --email <e> [--password-stdin]
 """
 from __future__ import annotations
 
@@ -58,167 +46,22 @@ import argparse
 import base64
 import binascii
 import getpass
-import json
 import os
 import re
-import queue
 import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import webbrowser
 from typing import Optional
 
 from . import pb_api
 from .pb_api import AUTH_COLLECTION, PBAPIError
 
 LOGIN_TIMEOUT = 300
-PROBE_TIMEOUT = 10
-NEW_USER_ROLE = "view"  # createRule devops_users mewajibkan role=view saat daftar via OAuth2
-
-
-class SSOUnavailable(PBAPIError):
-    """Tidak ada provider OAuth2 yang bisa dipakai, mis. Dex ArgoCD sudah dimatikan."""
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # 3xx → HTTPError, tidak diikuti
-        return None
-
-
-def _label(provider: dict) -> str:
-    return provider.get("displayName") or provider.get("name") or "?"
-
-
-def _auth_url(provider: dict, redirect_url: str, state: str) -> str:
-    """authURL dari PocketBase (berakhiran `redirect_uri=`) + redirect_uri + state."""
-    parts = urllib.parse.urlsplit(provider["authURL"] + urllib.parse.quote(redirect_url, safe=""))
-    query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
-    query["state"] = state
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
-
-
-def _probe_auth_url(url: str) -> Optional[str]:
-    """Cek halaman authorize provider tanpa mengikuti redirect.
-
-    None bila sehat (2xx/3xx). Selain itu alasan singkat, mis. `HTTP 404`
-    (Dex dimatikan) atau `HTTP 400` (redirect_uri tidak terdaftar).
-    """
-    opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, headers={"Accept": "text/html"})
-    try:
-        with opener.open(req, timeout=PROBE_TIMEOUT) as resp:
-            code = resp.status
-    except urllib.error.HTTPError as e:
-        code = e.code
-    except (urllib.error.URLError, OSError) as e:
-        return f"tidak terjangkau ({getattr(e, 'reason', e)})"
-    return None if code < 400 else f"HTTP {code}"
-
-
-def _pick_provider(base: str, collection: str, wanted: str = "") -> dict:
-    """Provider OAuth2 pertama yang halaman authorize-nya hidup (`oidc` dicoba lebih dulu)."""
-    methods = pb_api._http_json("GET", f"{base}/api/collections/{collection}/auth-methods")
-    providers = (methods.get("oauth2") or {}).get("providers") or []
-    if wanted:
-        providers = [p for p in providers if p.get("name") == wanted]
-        if not providers:
-            raise SSOUnavailable(f"provider OAuth2 '{wanted}' tidak ada di collection {collection}")
-    if not providers:
-        raise SSOUnavailable(f"collection {collection} tidak punya provider OAuth2")
-    providers = sorted(providers, key=lambda p: p.get("name") != "oidc")
-    redirect_url = f"{base}/api/oauth2-redirect"
-    failed = []
-    for p in providers:
-        reason = _probe_auth_url(_auth_url(p, redirect_url, "probe"))
-        if reason is None:
-            return p
-        failed.append(f"{_label(p)} → {reason}")
-    raise SSOUnavailable("SSO tidak tersedia: " + "; ".join(failed))
-
-
-def _realtime_reader(base: str, events: "queue.Queue", stop: threading.Event) -> None:
-    """Baca SSE /api/realtime → queue (event, data). Berhenti bila `stop` diset."""
-    req = urllib.request.Request(f"{base}/api/realtime", headers={"Accept": "text/event-stream"})
-    try:
-        with urllib.request.urlopen(req, timeout=LOGIN_TIMEOUT + 30) as resp:
-            event, data = "", []
-            for raw in resp:
-                if stop.is_set():
-                    return
-                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                if not line:
-                    if event or data:
-                        events.put((event, "\n".join(data)))
-                    event, data = "", []
-                elif line.startswith("event:"):
-                    event = line[6:].strip()
-                elif line.startswith("data:"):
-                    data.append(line[5:].strip())
-    except Exception as e:  # noqa: BLE001 — diteruskan ke thread utama
-        events.put(("__error__", str(e)))
-
-
-def _wait_event(events: "queue.Queue", name: str, deadline: float) -> dict:
-    while True:
-        left = deadline - time.time()
-        if left <= 0:
-            raise PBAPIError(f"timeout menunggu {name} ({LOGIN_TIMEOUT}s)")
-        try:
-            event, data = events.get(timeout=left)
-        except queue.Empty:
-            continue
-        if event == "__error__":
-            raise PBAPIError(f"koneksi realtime terputus: {data}")
-        if event == name:
-            try:
-                return json.loads(data or "{}")
-            except ValueError as e:
-                raise PBAPIError(f"payload {name} bukan JSON") from e
-
-
-def login_sso(base: str, collection: str = AUTH_COLLECTION, *, open_browser: bool = True,
-              provider_name: str = "") -> dict:
-    provider = _pick_provider(base, collection, provider_name)  # SSOUnavailable sebelum menunggu
-    events: "queue.Queue" = queue.Queue()
-    stop = threading.Event()
-    threading.Thread(target=_realtime_reader, args=(base, events, stop), daemon=True).start()
-    deadline = time.time() + LOGIN_TIMEOUT
-    try:
-        client_id = _wait_event(events, "PB_CONNECT", deadline).get("clientId")
-        if not client_id:
-            raise PBAPIError("PB_CONNECT tanpa clientId")
-        pb_api._http_json("POST", f"{base}/api/realtime",
-                          body={"clientId": client_id, "subscriptions": ["@oauth2"]})
-
-        redirect_url = f"{base}/api/oauth2-redirect"
-        auth_url = _auth_url(provider, redirect_url, client_id)
-
-        print(f"🔐 Login SSO {_label(provider)} → {base} ({collection})")
-        print(f"   Buka URL berikut bila browser tidak terbuka otomatis:\n   {auth_url}")
-        if open_browser:
-            webbrowser.open(auth_url)
-
-        msg = _wait_event(events, "@oauth2", deadline)
-    finally:
-        stop.set()
-
-    if msg.get("error"):
-        raise PBAPIError(f"OAuth2 ditolak: {msg['error']}")
-    if msg.get("state") != client_id:
-        raise PBAPIError("state OAuth2 tidak cocok — login dibatalkan")
-    resp = pb_api._http_json(
-        "POST", f"{base}/api/collections/{collection}/auth-with-oauth2",
-        body={"provider": provider["name"], "code": msg.get("code"),
-              "codeVerifier": provider.get("codeVerifier"), "redirectURL": redirect_url,
-              "createData": {"role": NEW_USER_ROLE}},
-    )
-    if not resp.get("token"):
-        raise PBAPIError("auth-with-oauth2 response missing 'token'")
-    return pb_api.save_auth(base, resp["token"], resp.get("record") or {},
-                            method=provider["name"], collection=collection)
+USER_ROLES = ("view", "admin", "incident_support", "incident_owner")  # select `role` devops_users
+SSO_REMOVED_MSG = ("SSO PocketBase sudah dihapus dari bq (Dex nonaktif). Login pakai email/password: "
+                   "`bq auth login` (env PB_EMAIL/PB_PASS, halaman web, atau --cli).")
 
 
 def login_password(base: str, email: str, password: str, collection: str = AUTH_COLLECTION,
@@ -233,9 +76,10 @@ def login_password(base: str, email: str, password: str, collection: str = AUTH_
 
 
 def request_password_reset(base: str, email: str, collection: str = AUTH_COLLECTION) -> None:
-    """Minta PocketBase mengirim email reset password (juga untuk akun SSO yang belum punya password).
+    """Minta PocketBase mengirim email reset password.
 
     Server selalu menjawab 204, terdaftar atau tidak, sehingga hasilnya tidak bisa dipakai menebak akun.
+    Email hanya terkirim bila SMTP PocketBase aktif (per 2026-12 nonaktif → pakai `bq auth user-passwd`).
     """
     pb_api.require_secure_url(base)
     pb_api._http_json("POST", f"{base}/api/collections/{collection}/request-password-reset",
@@ -292,8 +136,8 @@ def prompt_password_login(base: str, email: str = "", *,
 
 
 def _password_hint() -> str:
-    return ("   Email/password salah, atau akun dibuat lewat SSO dan belum punya password.\n"
-            "   Set password lewat email: `bq auth reset-password`, atau minta admin PocketBase.")
+    return ("   Email/password salah, atau akun lama dari SSO yang belum punya password.\n"
+            "   Minta admin PocketBase men-set password: `bq auth user-passwd --email <email>`.")
 
 
 # ── Login tanpa interaksi dari env: PB_EMAIL + PB_PASS (mis. export di ~/.zshrc) ──
@@ -599,11 +443,129 @@ def require_login() -> None:
         print(f"⚠️  {msg}", file=sys.stderr)
 
 
+# ── Admin (superuser): kelola akun devops_users tanpa SSO & tanpa SMTP ─────────────
+
+_EMAIL_RE = re.compile(r"^[^\s\"'\\@]+@[^\s\"'\\@]+$")
+MIN_PASSWORD = 8  # minimum default auth collection PocketBase
+
+
+def _superuser_token(base: str) -> str:
+    """Token superuser tanpa mengubah sesi tersimpan: sesi `_superusers` aktif, lalu env PB_EMAIL/PB_PASS."""
+    auth = pb_api.read_auth()
+    if (auth and auth.get("collection") == SUPERUSER_COLLECTION
+            and (auth.get("pb_url") or "").rstrip("/") == base
+            and (auth.get("exp") or 0) > time.time()):
+        return auth["token"]
+    cred = env_credentials()
+    if cred:
+        pb_api.require_secure_url(base)
+        try:
+            resp = pb_api._http_json(
+                "POST", f"{base}/api/collections/{SUPERUSER_COLLECTION}/auth-with-password",
+                body={"identity": cred[0], "password": cred[1]})
+        except PBAPIError as e:
+            if not str(e).startswith("HTTP 400"):
+                raise
+        else:
+            if resp.get("token"):
+                return resp["token"]
+    raise PBAPIError("perintah admin butuh akun superuser PocketBase: isi env PB_EMAIL/PB_PASS akun "
+                     "_superusers, atau minta admin PocketBase")
+
+
+def _check_email(email: str) -> str:
+    email = (email or "").strip()
+    if not _EMAIL_RE.match(email):
+        raise PBAPIError(f"email tidak valid: {email!r}")
+    return email
+
+
+def _admin_headers(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def find_user(base: str, token: str, email: str) -> dict:
+    flt = urllib.parse.quote(f'email="{_check_email(email)}"', safe="")
+    resp = pb_api._http_json(
+        "GET", f"{base}/api/collections/{AUTH_COLLECTION}/records?perPage=1&skipTotal=1&filter={flt}",
+        headers=_admin_headers(token))
+    items = resp.get("items") or []
+    if not items:
+        raise PBAPIError(f"user {email} tidak ada di {AUTH_COLLECTION} (buat: `bq auth user-add --email {email}`)")
+    return items[0]
+
+
+def list_users(base: str, token: str) -> list:
+    """User devops_users + `sso_legacy` (punya tautan OAuth2 lama → belum tentu punya password)."""
+    users = pb_api._http_json(
+        "GET", f"{base}/api/collections/{AUTH_COLLECTION}/records?perPage=500&skipTotal=1&sort=email"
+               "&fields=id,email,full_name,role,verified", headers=_admin_headers(token)).get("items") or []
+    try:
+        links = pb_api._http_json(
+            "GET", f"{base}/api/collections/_externalAuths/records?perPage=500&skipTotal=1"
+                   "&fields=recordRef,provider", headers=_admin_headers(token)).get("items") or []
+    except PBAPIError:
+        links = []
+    linked = {}
+    for x in links:
+        linked.setdefault(x.get("recordRef"), []).append(x.get("provider") or "?")
+    for u in users:
+        u["sso_legacy"] = ",".join(linked.get(u.get("id"), []))
+    return users
+
+
+def _new_password(from_stdin: bool) -> tuple:
+    """(password, generated). Dari stdin (satu baris) atau acak bila tidak diberi."""
+    if from_stdin:
+        pw = sys.stdin.readline().rstrip("\r\n")
+        if len(pw) < MIN_PASSWORD:
+            raise PBAPIError(f"password dari stdin minimal {MIN_PASSWORD} karakter")
+        return pw, False
+    import secrets as _secrets
+    return _secrets.token_urlsafe(15), True
+
+
+def add_user(base: str, token: str, email: str, password: str, *, name: str = "",
+             role: str = "view") -> dict:
+    if role not in USER_ROLES:
+        raise PBAPIError(f"role tidak dikenal: {role} (pilih: {', '.join(USER_ROLES)})")
+    body = {"email": _check_email(email), "password": password, "passwordConfirm": password,
+            "role": role, "verified": True, "emailVisibility": False}
+    if name:
+        body["full_name"] = name
+    return pb_api._http_json("POST", f"{base}/api/collections/{AUTH_COLLECTION}/records",
+                             body=body, headers=_admin_headers(token))
+
+
+def set_password(base: str, token: str, user_id: str, password: str) -> dict:
+    """Ganti password (PocketBase sekaligus membatalkan token lama user itu)."""
+    return pb_api._http_json("PATCH", f"{base}/api/collections/{AUTH_COLLECTION}/records/{user_id}",
+                             body={"password": password, "passwordConfirm": password},
+                             headers=_admin_headers(token))
+
+
+def _print_new_password(email: str, password: str, generated: bool) -> None:
+    if not generated:
+        print(f"   Password untuk {email} di-set dari stdin.", file=sys.stderr)
+        return
+    print(f"🔑 Password awal {email} (tampil sekali; serahkan lewat jalur aman, user bisa langsung "
+          f"`bq auth login`):", file=sys.stderr)
+    print(password)
+
+
+def _role(auth: dict, server_rec: Optional[dict] = None) -> str:
+    """Role untuk tampilan: record server → record tersimpan → `superuser` (record _superusers tanpa role)."""
+    role = (server_rec or {}).get("role") or (auth.get("record") or {}).get("role")
+    if not role and auth.get("collection") == SUPERUSER_COLLECTION:
+        return "superuser"
+    return role or "?"
+
+
 def _describe(auth: dict) -> str:
     rec = auth.get("record") or {}
     from .pb_login_web import to_wib
 
-    return (f"{rec.get('email') or rec.get('id')} (role={rec.get('role') or '?'}) "
+    return (f"{rec.get('email') or rec.get('id')} (role={_role(auth)}) "
             f"via {auth.get('method')} — berlaku s/d {to_wib(auth.get('expires_at') or '')}")
 
 
@@ -627,15 +589,13 @@ def cli_main(argv: Optional[list] = None) -> int:
                                "(default bila keduanya terisi)")
     env_mode.add_argument("--no-env", action="store_true",
                           help="Abaikan env PB_EMAIL/PB_PASS, login interaktif")
-    p_login.add_argument("--sso", action="store_true",
-                         help="Login SSO via browser (provider OAuth2 PocketBase yang hidup)")
-    p_login.add_argument("--provider", default="",
-                         help="Dengan --sso: nama provider OAuth2 (default: yang pertama hidup)")
+    p_login.add_argument("--sso", action="store_true", help=argparse.SUPPRESS)  # dihapus v0.2.10
+    p_login.add_argument("--provider", default="", help=argparse.SUPPRESS)  # dihapus v0.2.10
     p_login.add_argument("--no-browser", action="store_true",
-                         help="Jangan buka browser otomatis; URL login dicetak saja")
+                         help="Jangan buka browser otomatis; URL halaman login dicetak saja")
     p_login.add_argument("--url", help="PocketBase URL (default PB_API_URL)")
     p_reset = sub.add_parser("reset-password",
-                             help="Kirim link set/reset password akun devops_users ke email")
+                             help="Minta link reset password via email (hanya bila SMTP PocketBase aktif)")
     p_reset.add_argument("--email", help="Email akun (default: prompt)")
     p_reset.add_argument("--url", help="PocketBase URL (default PB_API_URL)")
     sub.add_parser("status", help="Tampilkan & validasi token tersimpan")
@@ -647,6 +607,18 @@ def cli_main(argv: Optional[list] = None) -> int:
     p_get.add_argument("--scope", default="", help="Pilih scope bila key ada di beberapa scope")
     p_get.add_argument("--env", default="", help="Pilih env bila key ada di beberapa env")
     p_get.add_argument("--raw", action="store_true", help="Jangan decode base64 (key _B64 / tag base64)")
+    p_users = sub.add_parser("users", help="[admin] Daftar akun devops_users (tanda akun lama SSO)")
+    p_uadd = sub.add_parser("user-add", help="[admin] Buat akun devops_users email/password")
+    p_uadd.add_argument("--email", required=True)
+    p_uadd.add_argument("--name", default="", help="full_name")
+    p_uadd.add_argument("--role", default="view", choices=USER_ROLES)
+    p_upw = sub.add_parser("user-passwd", help="[admin] Set password akun devops_users (mis. akun lama SSO)")
+    p_upw.add_argument("--email", required=True)
+    for sp in (p_uadd, p_upw):
+        sp.add_argument("--password-stdin", action="store_true",
+                        help="Baca password dari stdin (default: buat password acak, tampil sekali)")
+    for sp in (p_users, p_uadd, p_upw):
+        sp.add_argument("--url", help="PocketBase URL (default PB_API_URL)")
     args = parser.parse_args(argv)
 
     if ENV_FILE.exists():
@@ -657,16 +629,46 @@ def cli_main(argv: Optional[list] = None) -> int:
             base = (args.url or pb_api._base_url()).rstrip("/")
             email = _ask_email(args.email)
             request_password_reset(base, email)
-            print(f"📧 Permintaan reset dikirim untuk {email}. Bila akun terdaftar dan SMTP PocketBase aktif,")
-            print("   link set password masuk ke email itu. Setelah itu: `bq auth login`.")
+            print(f"📧 Permintaan reset dikirim untuk {email}. Email hanya terkirim bila akun terdaftar")
+            print("   dan SMTP PocketBase aktif (per 2026-12 SMTP nonaktif). Tidak ada email? Minta admin:")
+            print(f"   `bq auth user-passwd --email {email}`.")
+            return 0
+
+        if args.cmd in ("users", "user-add", "user-passwd"):
+            base = (args.url or pb_api._base_url()).rstrip("/")
+            token = _superuser_token(base)
+            if args.cmd == "users":
+                users = list_users(base, token)
+                for u in users:
+                    flag = f"sso-lama({u['sso_legacy']})" if u.get("sso_legacy") else "-"
+                    print(f"{u.get('email') or '-':36} role={u.get('role') or '-':17} "
+                          f"verified={'ya' if u.get('verified') else 'tidak':5} {flag}")
+                n_legacy = sum(1 for u in users if u.get("sso_legacy"))
+                print(f"({len(users)} user; {n_legacy} akun lama SSO: pastikan sudah diberi password "
+                      f"lewat `bq auth user-passwd`)", file=sys.stderr)
+                return 0
+            password, generated = _new_password(args.password_stdin)
+            if args.cmd == "user-add":
+                rec = add_user(base, token, args.email, password, name=args.name, role=args.role)
+                print(f"✅ User dibuat: {rec.get('email') or args.email} role={rec.get('role') or args.role}",
+                      file=sys.stderr)
+            else:
+                user = find_user(base, token, args.email)
+                set_password(base, token, user["id"], password)
+                print(f"✅ Password {user.get('email') or args.email} diganti (token lama user ini batal).",
+                      file=sys.stderr)
+            _print_new_password(args.email, password, generated)
             return 0
 
         if args.cmd == "login":
+            if args.sso or args.provider:
+                print(f"❌ {SSO_REMOVED_MSG}", file=sys.stderr)
+                return 2
             base = (args.url or pb_api._base_url()).rstrip("/")
             mode = login_mode(cli=args.cli, web=args.web)
             auth = creds = None
             # Env PB_EMAIL/PB_PASS dipakai otomatis kecuali user memilih cara lain secara eksplisit.
-            explicit = args.no_env or args.cli or args.web or args.sso or args.provider or args.email
+            explicit = args.no_env or args.cli or args.web or args.email
             if args.use_env or (not explicit and env_credentials()):
                 try:
                     auth, creds = login_env(base)
@@ -680,17 +682,6 @@ def cli_main(argv: Optional[list] = None) -> int:
                         return 1
                     print("   → Beralih ke login interaktif.", file=sys.stderr)
                     auth = creds = None
-            if auth is None and (args.sso or args.provider):
-                try:
-                    auth = login_sso(base, open_browser=not args.no_browser,
-                                     provider_name=args.provider)
-                except SSOUnavailable as e:
-                    print(f"⚠️  {e}", file=sys.stderr)
-                    if mode == "cli" and not sys.stdin.isatty():
-                        print("   Login: `bq auth login`", file=sys.stderr)
-                        return 1
-                    print(f"   → Beralih ke login {'email/password' if mode == 'cli' else 'web'}.",
-                          file=sys.stderr)
             if auth is None:
                 if mode == "cli" and not sys.stdin.isatty():
                     print("❌ Login email/password butuh terminal interaktif: jalankan `bq auth login` "
@@ -768,8 +759,7 @@ def cli_main(argv: Optional[list] = None) -> int:
             print("❌ Token kedaluwarsa — jalankan `bq auth login`", file=sys.stderr)
             return 1
         rec = verify(auth)
-        role = rec.get("role") or (auth.get("record") or {}).get("role")
-        print(f"✅ Token valid (server): {rec.get('email')} role={role}")
+        print(f"✅ Token valid (server): {rec.get('email')} role={_role(auth, rec)}")
         return 0
     except PBAPIError as e:
         print(f"❌ {e}", file=sys.stderr)

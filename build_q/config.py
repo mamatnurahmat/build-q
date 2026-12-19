@@ -200,6 +200,9 @@ PB_API=false
 # Hanya bila memakai PocketBase (BUILD_Q_DISABLE_PB_API=false):
 # PB_API_URL=https://cicd-hw.qoin.id/devops
 # PB_API_CACHE_TTL=900
+# Login PocketBase = email/password (SSO sudah tidak ada). Login otomatis tanpa prompt:
+# export PB_EMAIL / PB_PASS di shell (~/.zshrc), jangan simpan password di file ini.
+# Akun lama dari SSO belum punya password → minta admin: `bq auth user-passwd --email <e>`.
 
 # Docker builder name
 BUILDER_NAME=mybuilder

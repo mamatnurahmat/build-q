@@ -173,9 +173,11 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Examples:
-  # Login PocketBase devops (halaman login web lokal) → token di ~/.build-q/auth.json
-  # + key/value credential ke cache. Prompt terminal: login --cli. SSO: login --sso
-  bq auth login            # status | refresh | logout | reset-password
+  # Login PocketBase devops (email/password; SSO sudah dihapus) → token di
+  # ~/.build-q/auth.json + key/value credential ke cache. Urutan: env PB_EMAIL/PB_PASS
+  # → halaman login web lokal; prompt terminal: login --cli
+  bq auth login            # status | refresh | logout | list | get
+  bq auth users            # [admin] akun devops_users; user-add / user-passwd
 
   # Auto-detect repo & branch from git
   bq --local

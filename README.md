@@ -11,7 +11,7 @@ Selain build, `bq` menyediakan:
 - **Fix** (`--pr-fix` repo legacy template)
 - **Interactive** (`--tui` Jev Agent Planner)
 - **MCP Server** (`--mcp` — 18 tools untuk AI assistant via Model Context Protocol)
-- **Credentials** PocketBase IDP — login `bq auth login` (halaman login web lokal lalu ambil credential; `--cli` prompt terminal; SSO opsional `--sso`; sejak v0.1.48), `--pb-login`, `--pb-status`, dll
+- **Credentials** PocketBase IDP — login `bq auth login` email/password (env `PB_EMAIL`/`PB_PASS`, halaman login web lokal, atau `--cli`; SSO dihapus sejak v0.2.10), `--pb-login`, `--pb-status`, dll
 - **Cloud build** Docker Build Cloud (`--cloud`, sejak v0.1.50)
 
 Sejak v0.1.17 operasi GitHub berjalan **native** (tanpa `gh` CLI). Sejak v0.1.30 mendukung **PocketBase fallback** untuk `cicd.json`.
@@ -992,8 +992,8 @@ tampil sebagai kartu (detail, log tail, saran), titik putus di-highlight. Read-o
 aktif dengan `--serve-no-exec`. API: `POST /api/e2e` `{repo, ref}` | `{simulate}` → `job_id`,
 `GET /api/e2e/stream/<id>` (event `stage` / `report` / `error` / `done`), `GET /api/e2e/scenarios`.
 
-Credential web E2E **stateless & per-user**: klik **🔐 Login** (SSO GitHub/Dex ke PocketBase, sama
-dengan `bq auth login`); token disimpan di browser dan dikirim sebagai header `X-PB-Token`. Tiap
+Credential web E2E **stateless & per-user**: klik **🔐 Login** (dialog email/password ke PocketBase
+`auth-with-password`, akun yang sama dengan `bq auth login`; SSO Dex dihapus sejak v0.2.10); token disimpan di browser dan dikirim sebagai header `X-PB-Token`. Tiap
 request, server membaca secret milik user itu langsung dari PocketBase — `GITHUB_TOKEN`,
 `KUBECONFIG*_B64` (kubeconfig ditulis ke dir temp 0700 selama job, lalu dihapus), `ARGOCD_TOKEN`,
 dan config (`GITHUB_ORG`, `JX_KUBE_CONTEXT`, `ARGOCD_*`, …). Tidak ada fallback ke `.env`,
@@ -1056,14 +1056,19 @@ PocketBase — tidak perlu lagi `PB_API_USER`/`PB_API_PASS` superuser di laptop.
   `BQ_LOGIN_COLLECTION=devops_users`. `bq auth refresh` juga login ulang dari env bila token lama
   ditolak. Matikan: `bq auth login --no-env`, atau `BQ_LOGIN_ENV=0` untuk semua perintah.
   `--env` memaksa env tanpa fallback ke login interaktif. Password tidak pernah dicetak.
-- Akun yang dulu dibuat lewat SSO belum punya password: klik **"Kirim link set password"** di
-  halaman login, atau `bq auth reset-password` (link ke email, butuh SMTP PocketBase aktif),
-  atau minta admin PocketBase.
+- Akun lama yang dulu dibuat lewat SSO belum punya password yang diketahui user, dan SMTP
+  PocketBase nonaktif sehingga `bq auth reset-password` tidak mengirim email. Admin (superuser)
+  men-set password: `bq auth user-passwd --email <email>` (password acak tampil sekali di stdout,
+  atau `--password-stdin`). Pendaftaran mandiri juga tertutup; user baru dibuat admin dengan
+  `bq auth user-add --email <email> [--name N] [--role view]`. `bq auth users` menandai akun lama
+  SSO (`sso-lama(oidc)`). Perintah admin memakai sesi `_superusers` atau env `PB_EMAIL`/`PB_PASS`
+  superuser, tanpa menimpa sesi tersimpan.
 
-> ⚠️ **Kondisi 2026-12:** SSO provider `oidc` "GitHub (Dex)" menunjuk ke Dex ArgoCD hw-general,
-> yang sudah **dinonaktifkan** (INC-2026-11-12-01, dibersihkan 2026-12-07 di argocd#96). SSO kini
-> opsional (`--sso`): bq mengecek halaman authorize tiap provider dulu dan beralih ke halaman
-> login web bila semuanya mati.
+> ⚠️ **Kondisi 2026-12 (dicek 2026-12-19):** login PocketBase hanya **email/password**. SSO
+> provider `oidc` "GitHub (Dex)" menunjuk ke Dex ArgoCD hw-general yang sudah **dinonaktifkan**
+> (INC-2026-11-12-01, argocd#96), sehingga jalur SSO dihapus dari bq di v0.2.10: `--sso` /
+> `--provider` ditolak (exit 2) dengan pesan, dan tombol Login `bq --serve` memakai dialog
+> email/password.
 
 ```bash
 bq auth login                 # env PB_EMAIL+PB_PASS bila terisi, selain itu halaman login web
@@ -1071,9 +1076,7 @@ bq auth login --env           # paksa env PB_EMAIL+PB_PASS (gagal = exit 1, tanp
 bq auth login --no-env        # abaikan env, login interaktif
 bq auth login --email you@qoin.id --no-browser   # cetak URL saja, buka manual
 bq auth login --cli           # prompt email & password di terminal
-bq auth login --sso           # SSO via browser bila ada provider OAuth2 yang hidup
-bq auth login --sso --provider github --no-browser
-bq auth reset-password        # kirim link set/reset password ke email
+bq auth reset-password        # link reset ke email (hanya bila SMTP PocketBase aktif)
 bq auth status                # validasi token ke server
 bq auth refresh               # perpanjang token
 bq auth logout                # hapus token + cache secrets
@@ -1083,13 +1086,20 @@ bq auth list                                              # key yang boleh diaks
 bq auth get KUBECONFIG_READONLY_HW_B64 > ~/.kube/config-readonly-hw
 bq auth get GITHUB_TOKEN --scope github --env all         # pilih scope/env bila key ambigu
 bq auth get SOME_B64 --raw > file.b64                     # tanpa decode base64
+
+# Admin (superuser PocketBase)
+bq auth users                                             # akun devops_users + tanda sso-lama
+bq auth user-passwd --email dev@qoin.id                   # password acak, tampil sekali
+printf '%s\n' "$NEW_PASS" | bq auth user-passwd --email dev@qoin.id --password-stdin
+bq auth user-add --email baru@qoin.id --name "Nama" --role view
 ```
 
 `bq auth get` otomatis men-decode value dengan key berakhiran `_B64` atau ber-tag
 `base64`. Pesan/error ditulis ke stderr, sehingga file tujuan hanya berisi credential.
 
 - Token berlaku 5 hari, **di-refresh otomatis** bila sisa umur < 1 hari.
-- Prioritas auth: token `bq auth login` → fallback `PB_API_USER`/`PB_API_PASS` (legacy).
+- Prioritas auth: token `bq auth login` → `PB_API_USER`/`PB_API_PASS` (legacy) → login env
+  `PB_EMAIL`/`PB_PASS` (sesi disimpan, juga untuk MCP/serve yang tidak lewat gate login).
 - Secrets yang diterima mengikuti hak akses user di server (role `view` / `admin`,
   credential berbasis owner).
 - `bq --doctor` dan `bq --pb-status` menampilkan identitas & sumber auth yang dipakai.
