@@ -148,8 +148,9 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Examples:
-  # Login PocketBase devops (SSO GitHub) → token di ~/.build-q/auth.json
-  bq auth login            # status | refresh | logout | login --password
+  # Login PocketBase devops (halaman login web lokal) → token di ~/.build-q/auth.json
+  # + key/value credential ke cache. Prompt terminal: login --cli. SSO: login --sso
+  bq auth login            # status | refresh | logout | reset-password
 
   # Auto-detect repo & branch from git
   bq --local

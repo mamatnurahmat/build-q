@@ -132,6 +132,7 @@ class TestLoginSSO:
 
         monkeypatch.setattr(pb_api, "_http_json", fake_http)
         monkeypatch.setattr(pb_auth, "_realtime_reader", fake_reader)
+        monkeypatch.setattr(pb_auth, "_probe_auth_url", lambda url: None)
         monkeypatch.setattr(pb_auth.webbrowser, "open", opened.append)
         return pb_auth.login_sso(BASE), posted, opened, token
 
@@ -196,3 +197,343 @@ class TestGetSecret:
         monkeypatch.setattr("build_q.config.ENV_FILE", pb_api.CONFIG_DIR / "nope.env")
         assert pb_auth.cli_main(["get", "KC_B64"]) == 0
         assert capsysbinary.readouterr().out == content
+
+
+# ── Provider SSO mati (Dex ArgoCD dinonaktifkan 2026-11/12) ─────────────
+
+DEX = {"name": "oidc", "displayName": "GitHub (Dex)", "codeVerifier": "v1",
+       "authURL": "https://cicd/argocd/api/dex/auth?client_id=pocketbase&redirect_uri="}
+GH = {"name": "github", "displayName": "GitHub", "codeVerifier": "v2",
+      "authURL": "https://github.com/login/oauth/authorize?client_id=x&redirect_uri="}
+
+
+def _methods(monkeypatch, providers):
+    def fake(method, url, body=None, headers=None, timeout=10):
+        assert url.endswith("/auth-methods"), url
+        return {"oauth2": {"providers": providers}}
+    monkeypatch.setattr(pb_api, "_http_json", fake)
+
+
+class TestPickProvider:
+    def test_dead_dex_raises_before_realtime_and_browser(self, monkeypatch):
+        _methods(monkeypatch, [DEX])
+        probed = []
+        monkeypatch.setattr(pb_auth, "_probe_auth_url", lambda url: probed.append(url) or "HTTP 404")
+        monkeypatch.setattr(pb_auth, "_realtime_reader",
+                            lambda *a: (_ for _ in ()).throw(AssertionError("realtime dibuka")))
+        monkeypatch.setattr(pb_auth.webbrowser, "open",
+                            lambda *a: (_ for _ in ()).throw(AssertionError("browser dibuka")))
+        with pytest.raises(pb_auth.SSOUnavailable, match=r"GitHub \(Dex\) → HTTP 404"):
+            pb_auth.login_sso(BASE)
+        assert "redirect_uri=https%3A%2F%2Fpb.example%2Fdevops%2Fapi%2Foauth2-redirect" in probed[0]
+
+    def test_skips_dead_oidc_and_uses_next_provider(self, monkeypatch):
+        _methods(monkeypatch, [GH, DEX])
+        seen = []
+
+        def probe(url):
+            seen.append(url)
+            return "HTTP 404" if "/dex/" in url else None
+        monkeypatch.setattr(pb_auth, "_probe_auth_url", probe)
+        assert pb_auth._pick_provider(BASE, "devops_users")["name"] == "github"
+        assert "/dex/" in seen[0]  # oidc tetap dicoba lebih dulu
+
+    def test_wanted_provider_missing(self, monkeypatch):
+        _methods(monkeypatch, [DEX])
+        with pytest.raises(pb_auth.SSOUnavailable, match="'github' tidak ada"):
+            pb_auth._pick_provider(BASE, "devops_users", "github")
+
+    def test_no_providers(self, monkeypatch):
+        _methods(monkeypatch, [])
+        with pytest.raises(pb_auth.SSOUnavailable, match="tidak punya provider"):
+            pb_auth._pick_provider(BASE, "devops_users")
+
+
+class TestProbeAuthURL:
+    """Server HTTP lokal sungguhan: redirect tidak diikuti, 4xx = provider mati."""
+
+    @pytest.fixture
+    def server(self):
+        import http.server
+        import threading
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                code = int(self.path.strip("/").split("?")[0] or 200)
+                self.send_response(code)
+                if code in (301, 302):
+                    self.send_header("Location", "http://127.0.0.1:1/never")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{srv.server_port}"
+        srv.shutdown()
+
+    @pytest.mark.parametrize("code,expected", [(200, None), (302, None),
+                                               (404, "HTTP 404"), (400, "HTTP 400"), (502, "HTTP 502")])
+    def test_status(self, server, code, expected):
+        assert pb_auth._probe_auth_url(f"{server}/{code}?state=probe") == expected
+
+    def test_unreachable(self):
+        assert pb_auth._probe_auth_url("http://127.0.0.1:1/auth").startswith("tidak terjangkau")
+
+
+SECRETS = {"GITHUB_TOKEN": "ghp_x", "DOCKERHUB_USER": "u", "DOCKERHUB_TOKEN": "t", "EXTRA": "1"}
+
+
+class TestPullCredentials:
+    def _auth(self, base=BASE):
+        return pb_api.save_auth(base, _jwt(int(time.time()) + 5 * 86400), REC, method="password")
+
+    def test_fetches_with_new_token_and_writes_cache(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(pb_api, "fetch_secrets",
+                            lambda base, token: seen.append((base, token)) or dict(SECRETS))
+        auth = self._auth()
+        creds = pb_auth.pull_credentials(auth)
+        assert seen == [(BASE, auth["token"])]
+        assert creds["keys"] == sorted(SECRETS) and creds["missing"] == [] and creds["cached"]
+        assert json.loads(pb_api.CACHE_FILE.read_text())["secrets"] == SECRETS
+        assert stat.S_IMODE(pb_api.CACHE_FILE.stat().st_mode) == 0o600
+
+    def test_reports_missing_required_keys(self, monkeypatch):
+        monkeypatch.setattr(pb_api, "fetch_secrets", lambda base, token: {"GITHUB_TOKEN": "x"})
+        creds = pb_auth.pull_credentials(self._auth())
+        assert creds["missing"] == ["DOCKERHUB_USER", "DOCKERHUB_TOKEN"]
+
+    def test_error_never_raises_and_drops_stale_cache(self, monkeypatch):
+        pb_api._write_cache({"OLD": "identitas-lama"})
+
+        def denied(base, token):
+            raise pb_api.PBAPIError("HTTP 403: forbidden")
+        monkeypatch.setattr(pb_api, "fetch_secrets", denied)
+        creds = pb_auth.pull_credentials(self._auth())
+        assert creds["error"].startswith("HTTP 403") and not creds["cached"]
+        assert not pb_api.CACHE_FILE.exists()
+
+    def test_other_pocketbase_is_not_cached(self, monkeypatch):
+        monkeypatch.setattr(pb_api, "fetch_secrets", lambda base, token: dict(SECRETS))
+        creds = pb_auth.pull_credentials(self._auth("https://pb-lain.example"))
+        assert creds["keys"] and not creds["cached"] and not pb_api.CACHE_FILE.exists()
+
+
+class TestLoginMode:
+    def test_default_web(self):
+        assert pb_auth.login_mode() == "web"
+
+    def test_ssh_session_uses_cli(self, monkeypatch):
+        monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 5000 10.0.0.2 22")
+        assert pb_auth.login_mode() == "cli"
+        assert pb_auth.login_mode(web=True) == "web"
+
+    def test_env_override_and_flag_wins(self, monkeypatch):
+        monkeypatch.setenv("BQ_LOGIN_MODE", "cli")
+        assert pb_auth.login_mode() == "cli"
+        assert pb_auth.login_mode(web=True) == "web"
+        monkeypatch.setenv("BQ_LOGIN_MODE", "web")
+        monkeypatch.setenv("SSH_TTY", "/dev/ttys001")
+        assert pb_auth.login_mode() == "web"
+        assert pb_auth.login_mode(cli=True) == "cli"
+
+
+class TestCliLogin:
+    @pytest.fixture(autouse=True)
+    def env(self, monkeypatch):
+        monkeypatch.setattr("build_q.config.ENV_FILE", pb_api.CONFIG_DIR / "nope.env")
+        monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(pb_api, "fetch_secrets", lambda base, token: dict(SECRETS))
+
+    @staticmethod
+    def _no_sso(monkeypatch):
+        monkeypatch.setattr(pb_auth, "login_sso",
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError("SSO dipanggil")))
+
+    @staticmethod
+    def _sso_down(monkeypatch):
+        def down(*a, **k):
+            raise pb_auth.SSOUnavailable("SSO tidak tersedia: GitHub (Dex) → HTTP 404")
+        monkeypatch.setattr(pb_auth, "login_sso", down)
+
+    @staticmethod
+    def _no_prompt(monkeypatch):
+        monkeypatch.setattr(pb_auth, "prompt_password_login",
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError("prompt terminal")))
+
+    @staticmethod
+    def _web_ok(monkeypatch, calls):
+        """login_web palsu: simpan sesi + ambil credential seperti halaman web sungguhan."""
+        def fake(base, email="", *, open_browser=True):
+            calls.append((base, email, open_browser))
+            auth = pb_api.save_auth(base, _jwt(int(time.time()) + 5 * 86400), REC, method="password")
+            return auth, pb_auth.pull_credentials(auth)
+        monkeypatch.setattr(pb_auth, "login_web", fake)
+
+    @staticmethod
+    def _password_ok(monkeypatch, calls, reject=0):
+        """login_password palsu: tolak `reject` kali pertama (HTTP 400), lalu sukses."""
+        def fake(base, email, password):
+            calls.append((base, email, password))
+            if len(calls) <= reject:
+                raise pb_api.PBAPIError("HTTP 400: Failed to authenticate.")
+            return pb_api.save_auth(base, _jwt(int(time.time()) + 5 * 86400), REC, method="password")
+        monkeypatch.setattr(pb_auth, "login_password", fake)
+
+    # ── default: halaman login web ──
+    def test_default_opens_web_login_and_pulls_credentials(self, monkeypatch, capsys):
+        self._no_sso(monkeypatch)
+        self._no_prompt(monkeypatch)
+        calls = []
+        self._web_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--email", "a@qoin.id"]) == 0
+        assert calls == [(BASE, "a@qoin.id", True)]
+        out = capsys.readouterr().out
+        assert "Login berhasil" in out and "WIB" in out
+        assert "Credential: 4 key diambil" in out and "GITHUB_TOKEN ✅" in out
+        assert "ghp_x" not in out  # isi credential tidak pernah dicetak
+        assert json.loads(pb_api.CACHE_FILE.read_text())["secrets"] == SECRETS
+
+    def test_web_login_works_without_tty(self, monkeypatch):
+        monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: False)
+        self._no_prompt(monkeypatch)
+        calls = []
+        self._web_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--no-browser"]) == 0
+        assert calls == [(BASE, "", False)]
+
+    def test_missing_required_key_is_reported(self, monkeypatch, capsys):
+        monkeypatch.setattr(pb_api, "fetch_secrets", lambda base, token: {"GITHUB_TOKEN": "x"})
+        self._web_ok(monkeypatch, [])
+        assert pb_auth.cli_main(["login"]) == 0
+        out = capsys.readouterr().out
+        assert "DOCKERHUB_TOKEN ⚠️ belum ada" in out and "collection `secrets`" in out
+
+    def test_web_rejected_three_times_shows_reset_hint(self, monkeypatch, capsys):
+        def rejected(base, email="", *, open_browser=True):
+            raise pb_api.PBAPIError("HTTP 400: email/password ditolak 3x")
+        monkeypatch.setattr(pb_auth, "login_web", rejected)
+        assert pb_auth.cli_main(["login"]) == 1
+        assert "bq auth reset-password" in capsys.readouterr().err
+
+    def test_ssh_session_falls_back_to_terminal_prompt(self, monkeypatch, capsys):
+        monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 5000 10.0.0.2 22")
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: "pw")
+        calls = []
+        self._password_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--email", "dev@qoin.id"]) == 0
+        assert calls == [(BASE, "dev@qoin.id", "pw")]
+        assert "Sesi SSH terdeteksi" in capsys.readouterr().err
+
+    def test_web_flag_beats_ssh_detection(self, monkeypatch):
+        monkeypatch.setenv("SSH_TTY", "/dev/ttys001")
+        self._no_prompt(monkeypatch)
+        calls = []
+        self._web_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--web"]) == 0 and calls
+
+    # ── --cli: prompt di terminal ──
+    def test_cli_prompts_email_password_and_pulls_credentials(self, monkeypatch, capsys):
+        # sesi lama kedaluwarsa tetap memberi default email
+        pb_api.save_auth(BASE, _jwt(int(time.time()) - 60), REC, method="oidc")
+        self._no_sso(monkeypatch)
+        prompts = []
+        monkeypatch.setattr(pb_auth, "_prompt", lambda text: prompts.append(text) or "")
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: "pw")
+        calls = []
+        self._password_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--cli"]) == 0
+        assert prompts == ["Email [dev@qoin.id]: "]
+        assert calls == [(BASE, "dev@qoin.id", "pw")]
+        assert pb_api.read_auth()["method"] == "password"
+        out = capsys.readouterr()
+        assert "Login berhasil" in out.out and "Login email/password" in out.err
+        assert "Credential: 4 key diambil" in out.out
+
+    def test_legacy_password_flag_means_cli(self, monkeypatch):
+        self._no_sso(monkeypatch)
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: "pw")
+        calls = []
+        self._password_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--password", "--email", "a@qoin.id"]) == 0
+        assert calls == [(BASE, "a@qoin.id", "pw")]
+
+    def test_cli_and_web_are_exclusive(self, capsys):
+        with pytest.raises(SystemExit):
+            pb_auth.cli_main(["login", "--cli", "--web"])
+
+    def test_wrong_password_retries_then_succeeds(self, monkeypatch, capsys):
+        self._no_sso(monkeypatch)
+        pw = iter(["salah", "benar"])
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: next(pw))
+        calls = []
+        self._password_ok(monkeypatch, calls, reject=1)
+        assert pb_auth.cli_main(["login", "--cli", "--email", "dev@qoin.id"]) == 0
+        assert [c[2] for c in calls] == ["salah", "benar"]
+        assert "ditolak (1/3)" in capsys.readouterr().err
+
+    def test_three_rejections_stop_with_reset_hint(self, monkeypatch, capsys):
+        self._no_sso(monkeypatch)
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: "salah")
+        calls = []
+        self._password_ok(monkeypatch, calls, reject=99)
+        assert pb_auth.cli_main(["login", "--cli", "--email", "dev@qoin.id"]) == 1
+        assert len(calls) == pb_auth.MAX_PASSWORD_ATTEMPTS
+        err = capsys.readouterr().err
+        assert "bq auth reset-password" in err and "belum punya password" in err
+        assert pb_api.read_auth() is None
+
+    def test_empty_password_aborts_without_request(self, monkeypatch, capsys):
+        self._no_sso(monkeypatch)
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: "")
+        calls = []
+        self._password_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--cli", "--email", "dev@qoin.id"]) == 1
+        assert calls == [] and "password kosong" in capsys.readouterr().err
+
+    def test_cli_non_tty_never_prompts(self, monkeypatch, capsys):
+        monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: False)
+        self._no_sso(monkeypatch)
+        self._no_prompt(monkeypatch)
+        assert pb_auth.cli_main(["login", "--cli"]) == 1
+        assert "terminal interaktif" in capsys.readouterr().err
+
+    # ── --sso ──
+    def test_sso_unavailable_falls_back_to_web(self, monkeypatch, capsys):
+        self._sso_down(monkeypatch)
+        calls = []
+        self._web_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--sso"]) == 0
+        assert calls and "Beralih ke login web" in capsys.readouterr().err
+
+    def test_sso_unavailable_with_cli_falls_back_to_password(self, monkeypatch, capsys):
+        self._sso_down(monkeypatch)
+        monkeypatch.setattr(pb_auth.getpass, "getpass", lambda prompt, stream=None: "pw")
+        calls = []
+        self._password_ok(monkeypatch, calls)
+        assert pb_auth.cli_main(["login", "--sso", "--cli", "--email", "dev@qoin.id"]) == 0
+        assert calls and "Beralih ke login email/password" in capsys.readouterr().err
+
+    def test_sso_unavailable_cli_non_tty_stops_with_hint(self, monkeypatch, capsys):
+        monkeypatch.setattr(pb_auth.sys.stdin, "isatty", lambda: False)
+        self._sso_down(monkeypatch)
+        assert pb_auth.cli_main(["login", "--sso", "--cli"]) == 1
+        assert "`bq auth login`" in capsys.readouterr().err
+
+    def test_sso_success_also_pulls_credentials(self, monkeypatch, capsys):
+        monkeypatch.setattr(pb_auth, "login_sso", lambda *a, **k: pb_api.save_auth(
+            BASE, _jwt(int(time.time()) + 5 * 86400), REC, method="oidc"))
+        assert pb_auth.cli_main(["login", "--sso"]) == 0
+        assert "Credential: 4 key diambil" in capsys.readouterr().out
+
+    def test_reset_password_posts_email(self, monkeypatch, capsys):
+        posted = []
+        monkeypatch.setattr(pb_api, "_http_json",
+                            lambda method, url, body=None, headers=None, timeout=10:
+                            posted.append((method, url, body)) or {})
+        assert pb_auth.cli_main(["reset-password", "--email", "dev@qoin.id"]) == 0
+        assert posted == [("POST", f"{BASE}/api/collections/devops_users/request-password-reset",
+                           {"email": "dev@qoin.id"})]
+        assert "Setelah itu: `bq auth login`." in capsys.readouterr().out

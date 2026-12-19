@@ -11,7 +11,7 @@ Selain build, `bq` menyediakan:
 - **Fix** (`--pr-fix` repo legacy template)
 - **Interactive** (`--tui` Jev Agent Planner)
 - **MCP Server** (`--mcp` — 18 tools untuk AI assistant via Model Context Protocol)
-- **Credentials** PocketBase IDP — login SSO GitHub `bq auth login` (sejak v0.1.48), `--pb-login`, `--pb-status`, dll
+- **Credentials** PocketBase IDP — login `bq auth login` (halaman login web lokal lalu ambil credential; `--cli` prompt terminal; SSO opsional `--sso`; sejak v0.1.48), `--pb-login`, `--pb-status`, dll
 - **Cloud build** Docker Build Cloud (`--cloud`, sejak v0.1.50)
 
 Sejak v0.1.17 operasi GitHub berjalan **native** (tanpa `gh` CLI). Sejak v0.1.30 mendukung **PocketBase fallback** untuk `cicd.json`.
@@ -1020,20 +1020,60 @@ Login/logout PB tidak menghapus `ARGOCD_TOKEN` lokal. Tidak ada salinan di `~/.p
 
 ---
 
-### 17. Login PocketBase devops — SSO GitHub (`bq auth`, sejak v0.1.48)
+### 17. Login PocketBase devops (`bq auth`, sejak v0.1.48)
 
 > 🔒 **Wajib login (sejak v0.2.0):** setiap perintah `bq` membutuhkan sesi `bq auth login` yang
 > valid. Token diverifikasi ke server (di-cache 1 jam). Yang tetap bebas login: `bq --help`,
 > `bq --version`, `bq auth …`, dan `bq --doctor` (yang justru melaporkan statusnya).
 
-Login sekali dengan akun GitHub (Dex, sama dengan ArgoCD); token per-user disimpan di
-`~/.build-q/auth.json` (perm 600) dan dipakai otomatis untuk semua request PocketBase —
-tidak perlu lagi `PB_API_USER`/`PB_API_PASS` superuser di laptop.
+Login sekali lewat **halaman login web** (email/password akun `devops_users`); token per-user
+disimpan di `~/.build-q/auth.json` (perm 600) dan dipakai otomatis untuk semua request
+PocketBase — tidak perlu lagi `PB_API_USER`/`PB_API_PASS` superuser di laptop.
+
+- `bq auth login` menjalankan server kecil di `127.0.0.1` (port acak) dan **membuka browser**
+  ke form login (email default: email sesi terakhir). Form diteruskan ke PocketBase
+  (`auth-with-password`, HTTPS); password tidak disimpan. Maksimal 3x percobaan, batas waktu
+  5 menit, `Ctrl+C` membatalkan. `--no-browser` hanya mencetak URL-nya.
+- Setelah login berhasil, bq langsung **mengambil key/value credential** milik akun itu
+  (collection `secrets`) ke cache `~/.build-q/.pb-cache.json`, lalu menampilkan jumlah key dan
+  status key wajib `GITHUB_TOKEN`, `DOCKERHUB_USER`, `DOCKERHUB_TOKEN` (nama saja, isi tidak
+  pernah tampil) di browser dan terminal.
+- Halaman login hanya bisa dibuka dari mesin itu: listen di `127.0.0.1`, header Host dicek,
+  token acak di URL dan form plus cek Origin, tanpa JavaScript, CSP ketat dan `no-store`.
+- `--cli` = prompt **Email** dan **Password** di terminal (tanpa browser). Mode ini dipakai
+  otomatis di sesi SSH, karena browser laptop tidak menjangkau `127.0.0.1` server
+  (`--web` memaksa halaman web). Atur default lewat env `BQ_LOGIN_MODE=web|cli`.
+- Sesi kedaluwarsa saat menjalankan perintah `bq` lain di terminal interaktif → halaman login
+  dibuka (atau prompt pada mode cli) lalu bq **melanjutkan perintah** itu. Tanpa TTY (MCP stdio,
+  pipe, CI) gate tidak menunggu login: perintah berhenti dengan pesan `bq membutuhkan login`.
+  `bq auth login` sendiri (mode web) tetap bisa dijalankan tanpa TTY.
+- **Login dari env `PB_EMAIL` + `PB_PASS`** (alias `PB_PASSWORD`, mis. `export` di `~/.zshrc`):
+  bila keduanya terisi, `bq auth login` memakainya langsung tanpa browser/prompt, dan gate di
+  atas login ulang otomatis saat sesi habis, **termasuk tanpa TTY** (agent, MCP, pipe). Collection
+  `devops_users` dicoba dulu, lalu `_superusers` bila ditolak. Pasangan di `~/.zshrc` umumnya
+  superuser PB (dipakai `pb-seed` dkk.), sehingga sesinya setara jalur legacy `PB_API_USER`:
+  melihat **semua** secret aktif, bukan hanya milik sendiri. Batasi dengan
+  `BQ_LOGIN_COLLECTION=devops_users`. `bq auth refresh` juga login ulang dari env bila token lama
+  ditolak. Matikan: `bq auth login --no-env`, atau `BQ_LOGIN_ENV=0` untuk semua perintah.
+  `--env` memaksa env tanpa fallback ke login interaktif. Password tidak pernah dicetak.
+- Akun yang dulu dibuat lewat SSO belum punya password: klik **"Kirim link set password"** di
+  halaman login, atau `bq auth reset-password` (link ke email, butuh SMTP PocketBase aktif),
+  atau minta admin PocketBase.
+
+> ⚠️ **Kondisi 2026-12:** SSO provider `oidc` "GitHub (Dex)" menunjuk ke Dex ArgoCD hw-general,
+> yang sudah **dinonaktifkan** (INC-2026-11-12-01, dibersihkan 2026-12-07 di argocd#96). SSO kini
+> opsional (`--sso`): bq mengecek halaman authorize tiap provider dulu dan beralih ke halaman
+> login web bila semuanya mati.
 
 ```bash
-bq auth login                 # SSO GitHub via browser (default)
-bq auth login --no-browser    # tampilkan URL saja
-bq auth login --password      # alternatif email/password akun devops_users
+bq auth login                 # env PB_EMAIL+PB_PASS bila terisi, selain itu halaman login web
+bq auth login --env           # paksa env PB_EMAIL+PB_PASS (gagal = exit 1, tanpa fallback)
+bq auth login --no-env        # abaikan env, login interaktif
+bq auth login --email you@qoin.id --no-browser   # cetak URL saja, buka manual
+bq auth login --cli           # prompt email & password di terminal
+bq auth login --sso           # SSO via browser bila ada provider OAuth2 yang hidup
+bq auth login --sso --provider github --no-browser
+bq auth reset-password        # kirim link set/reset password ke email
 bq auth status                # validasi token ke server
 bq auth refresh               # perpanjang token
 bq auth logout                # hapus token + cache secrets
@@ -1170,7 +1210,7 @@ Subcommands (mutually exclusive):
   --set-image <ns> <dp> <img> Hot-patch deployment live di K8s.
   --gitops-set-image ...    Update image di repo GitOps + push.
   --is-match-image ...      Cek drift image K8s live vs GitOps.
-  auth login|status|refresh|logout  Login PocketBase devops (SSO GitHub) → ~/.build-q/auth.json.
+  auth login|status|refresh|logout|reset-password  Login PocketBase devops (halaman web lokal) → ~/.build-q/auth.json + cache credential.
   auth list | auth get <KEY> > <lokasi>  Daftar / ambil isi credential milik sendiri.
   --cloud                   Build & push via Docker Build Cloud (buildx resmi), kredensial dari PB.
   --pb-login/status/pull/logout PocketBase IDP operations.
